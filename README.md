@@ -53,7 +53,7 @@ Both apps open straight into a catalog powered by TMDB. You can search, browse c
 
 ### Watch
 
-Movies and series play in the platform's native player: AVPlayer on Apple devices and Media3 ExoPlayer on Android TV. Streams and their required request headers are resolved directly on the device through the source clients for CJ/Shegu, VixSrc, and MovieBox/Lookr. Nothing is proxied through a MovieMax backend.
+Movies and series play in the platform's native player: AVPlayer on Apple devices and Media3 ExoPlayer on Android TV. Streams and their required request headers are resolved directly on the device through the source clients for CJ/Shegu, VixSrc, VidNest, and MovieBox/Lookr. Nothing is proxied through a MovieMax backend. Subtitles are matched to the active source where possible, and tracks from another provider are clearly tagged so mismatched timing is less likely.
 
 ### Live sports
 
@@ -169,7 +169,7 @@ MovieMax/
 │   └── MovieMax/
 │       ├── App/          Config, theme, navigation, playback settings
 │       ├── Data/         TMDB browse, library, downloads, recommendations
-│       ├── Stream/       CJ/Shegu, VixSrc, MovieBox/Lookr, player glue
+│       ├── Stream/       CJ/Shegu, VixSrc, VidNest, MovieBox/Lookr, player glue
 │       ├── Live/         FawaNews, ScoreSwiss, SportyTV, TheMemeTV, Fawa
 │       ├── Features/     SwiftUI screens
 │       └── Assets.xcassets/

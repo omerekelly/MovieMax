@@ -1355,10 +1355,13 @@ class PlaybackVideoFragment : VideoSupportFragment() {
         val hasVixSrc = currentMovie.videoSources.any {
             it.provider.equals(MovieVideoSource.PROVIDER_VIXSRC, ignoreCase = true)
         }
+        val hasVidNest = currentMovie.videoSources.any {
+            it.provider.equals(MovieVideoSource.PROVIDER_VIDNEST, ignoreCase = true)
+        }
         val hasMovieBox = currentMovie.videoSources.any {
             it.provider.equals(MovieVideoSource.PROVIDER_MOVIEBOX, ignoreCase = true)
         }
-        if (hasShegu && hasVixSrc && hasMovieBox && currentMovie.captions.isNotEmpty()) return
+        if (hasShegu && hasVixSrc && hasVidNest && hasMovieBox && currentMovie.captions.isNotEmpty()) return
 
         val key = playbackSourceKey(currentMovie)
         if (alternateSourcesJob?.isActive == true && alternateSourcesKey == key) return

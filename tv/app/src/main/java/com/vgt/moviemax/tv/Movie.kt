@@ -116,22 +116,25 @@ data class MovieVideoSource(
     companion object {
         const val PROVIDER_SHEGU = "shegu"
         const val PROVIDER_VIXSRC = "vixsrc"
+        const val PROVIDER_VIDNEST = "vidnest"
         const val PROVIDER_DULO = "dulo"
         const val PROVIDER_MOVIEBOX = "moviebox"
 
         fun displayCode(provider: String): String? = when (provider.lowercase()) {
             PROVIDER_SHEGU -> "CJ"
             PROVIDER_VIXSRC -> "VX"
+            PROVIDER_VIDNEST -> "VN"
             PROVIDER_MOVIEBOX -> "MB"
             PROVIDER_DULO -> "DL"
             else -> null
         }
 
-        /** Picker order: VX → MB → CJ. */
+        /** Picker order: VX → MB → CJ → VN. */
         fun providerRank(provider: String): Int = when (provider.lowercase()) {
             PROVIDER_VIXSRC -> 0
             PROVIDER_MOVIEBOX -> 1
             PROVIDER_SHEGU -> 2
+            PROVIDER_VIDNEST -> 3
             PROVIDER_DULO -> 9
             else -> 9
         }

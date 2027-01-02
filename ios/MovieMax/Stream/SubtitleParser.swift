@@ -121,12 +121,47 @@ enum SubtitleParser {
 }
 
 enum CaptionPicker {
-    static func preferredEnglish(from captions: [CaptionTrack]) -> CaptionTrack? {
+    /// Prefer English captions from the currently playing provider so timing matches
+    /// the selected video. Cross-provider captions remain selectable but are never
+    /// auto-selected while a matched-provider English track exists.
+    static func preferredEnglish(
+        from captions: [CaptionTrack],
+        preferredProvider: String? = nil
+    ) -> CaptionTrack? {
         let english = captions.filter { isEnglish($0) }
-        guard !english.isEmpty else { return captions.first }
-        // Prefer non-forced, MovieBox/Cinejoy sidecar over unknown.
-        return english.first { !$0.languageName.lowercased().contains("forced") }
-            ?? english.first
+        guard !english.isEmpty else { return nil }
+        let nonForced = english.filter { !$0.languageName.lowercased().contains("forced") }
+        let candidates = nonForced.isEmpty ? english : nonForced
+        let provider = preferredProvider?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !provider.isEmpty {
+            let matched = candidates.filter { $0.provider.caseInsensitiveCompare(provider) == .orderedSame }
+            if let exact = matched.first(where: { isExternalSubtitleFile($0) }) ?? matched.first {
+                return exact
+            }
+        }
+        return candidates.first
+    }
+
+    /// Same-provider English only — used for automatic selection.
+    static func matchedEnglish(
+        from captions: [CaptionTrack],
+        provider: String
+    ) -> CaptionTrack? {
+        let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let matched = captions.filter {
+            isEnglish($0) && $0.provider.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        let nonForced = matched.filter { !$0.languageName.lowercased().contains("forced") }
+        return nonForced.first ?? matched.first
+    }
+
+    static func isExternalSubtitleFile(_ caption: CaptionTrack) -> Bool {
+        let url = caption.url.lowercased()
+        if url.hasPrefix("file:") { return true }
+        if url.contains(".m3u8") || url.contains("mpegurl") { return false }
+        if caption.provider.caseInsensitiveCompare(VideoSource.vixsrc) == .orderedSame { return false }
+        return true
     }
 
     static func isEnglish(_ caption: CaptionTrack) -> Bool {
@@ -143,19 +178,40 @@ enum CaptionPicker {
 
     static func label(for caption: CaptionTrack) -> String {
         let name = caption.languageName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty { return name }
-        let lan = caption.language.trimmingCharacters(in: .whitespacesAndNewlines)
-        return lan.isEmpty ? "Subtitle" : lan.uppercased()
+        let base: String
+        if !name.isEmpty {
+            base = name
+        } else {
+            let lan = caption.language.trimmingCharacters(in: .whitespacesAndNewlines)
+            base = lan.isEmpty ? "Subtitle" : lan.uppercased()
+        }
+        if let tag = VideoSource.providerTag(caption.provider) {
+            return "\(base) · \(tag)"
+        }
+        return base
+    }
+
+    /// Provider tag parsed from a picker label like `English · CJ` (if present).
+    static func providerTag(in label: String) -> String? {
+        guard let separator = label.range(of: " · ", options: .backwards) else { return nil }
+        let tag = label[separator.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return tag.isEmpty ? nil : String(tag)
     }
 
     /// Map a previous picker label onto a new caption list (VX "English" → CJ "English (123)").
-    static func rematchLabel(_ previous: String, in captions: [CaptionTrack], labels: [String: CaptionTrack]) -> String? {
+    static func rematchLabel(
+        _ previous: String,
+        in captions: [CaptionTrack],
+        labels: [String: CaptionTrack],
+        preferredProvider: String? = nil
+    ) -> String? {
         if previous == "Off" { return nil }
         if labels[previous] != nil { return previous }
         if let byURL = labels.first(where: { $0.key.caseInsensitiveCompare(previous) == .orderedSame })?.key {
             return byURL
         }
-        if isEnglishLabel(previous), let english = preferredEnglish(from: captions) {
+        if isEnglishLabel(previous),
+           let english = preferredEnglish(from: captions, preferredProvider: preferredProvider) {
             return labels.first(where: { $0.value.url == english.url })?.key
                 ?? Self.label(for: english)
         }

@@ -391,6 +391,12 @@ final class NetflixPlayerModel: ObservableObject {
     private var sidecarCaptions: [CaptionTrack] = []
     private var sidecarCues: [SubtitleCue] = []
     private var sidecarByLabel: [String: CaptionTrack] = [:]
+    private var orderedSidecarLabels: [String] = []
+    /// Provider of the video currently playing (VX/CJ/MB/VN). Captions from this
+    /// provider are preferred; captions from other providers are clearly tagged.
+    @Published private(set) var activeProvider: String = ""
+    private enum CaptionMode { case off, sidecar, embedded }
+    private var captionMode: CaptionMode = .off
     private let legibleOutput = AVPlayerItemLegibleOutput()
     private let legibleDelegate = PlayerLegibleOutputDelegate()
     private let pipDelegate = PipControllerDelegate()
@@ -432,20 +438,36 @@ final class NetflixPlayerModel: ObservableObject {
 
     private var passthroughComposition = false
 
+    /// True when the selected subtitle comes from a provider other than the
+    /// currently playing video source — timing may differ.
+    var selectedSubtitleCrossProvider: Bool {
+        guard selectedSubtitle != "Off", !activeProvider.isEmpty,
+              let caption = sidecarByLabel[selectedSubtitle],
+              !caption.provider.isEmpty
+        else { return false }
+        return caption.provider.caseInsensitiveCompare(activeProvider) != .orderedSame
+    }
+
     func replace(
         with item: AVPlayerItem,
         live: Bool = false,
         resumeAt: Double? = nil,
         startImmediately: Bool = true,
-        passthroughComposition: Bool = false
+        passthroughComposition: Bool = false,
+        activeProvider: String? = nil
     ) {
         detachItemObservers()
         // Drop previous item's cues; re-apply after the new item is ready.
         sidecarCues = []
         activeCueText = ""
+        captionMode = .off
         subtitleEdges = nil
         edgesSourceURL = nil
         edgesTask?.cancel()
+        let previousProvider = self.activeProvider
+        if let activeProvider { self.activeProvider = activeProvider }
+        let providerChanged = !previousProvider.isEmpty
+            && previousProvider.caseInsensitiveCompare(self.activeProvider) != .orderedSame
         isLive = live
         self.passthroughComposition = passthroughComposition
         if live {
@@ -479,8 +501,10 @@ final class NetflixPlayerModel: ObservableObject {
         }
         bumpControls()
         refreshMediaOptions()
-        // Rematch VX "English" → CJ "English (…)" before tracks finish loading.
-        preserveSubtitleLanguageAcrossSourceChange()
+        // Rematch VX "English" → CJ "English (…)" only when the provider actually changes.
+        if providerChanged {
+            preserveSubtitleLanguageAcrossSourceChange()
+        }
         applyPendingSubtitleSelection()
         setupPiPIfNeeded()
         if passthroughComposition {
@@ -488,9 +512,13 @@ final class NetflixPlayerModel: ObservableObject {
         }
     }
 
-    func configureCaptions(_ captions: [CaptionTrack], autoSelectEnglish: Bool = true) {
+    func configureCaptions(
+        _ captions: [CaptionTrack],
+        autoSelectEnglish: Bool = true,
+        activeProvider: String? = nil
+    ) {
+        if let activeProvider { self.activeProvider = activeProvider }
         let previousLabel = selectedSubtitle
-        let previousWasEnglish = CaptionPicker.isEnglishLabel(previousLabel)
 
         sidecarCaptions = captions
         sidecarByLabel = [:]
@@ -506,32 +534,78 @@ final class NetflixPlayerModel: ObservableObject {
             sidecarByLabel[unique] = caption
             labels.append(unique)
         }
-        let embedded = subtitleOptions.filter { $0 != "Off" && sidecarByLabel[$0] == nil }
+        orderedSidecarLabels = Array(labels.dropFirst())
+        let previousLabelIsKnown = sidecarByLabel[previousLabel] != nil
+        let embedded = embeddedOptionLabels(in: player.currentItem)
         subtitleOptions = labels + embedded.filter { !labels.contains($0) }
 
-        let shouldAutoEnglish = autoSelectEnglish || previousWasEnglish
-            || (previousLabel != "Off" && sidecarByLabel[previousLabel] == nil)
+        let provider = self.activeProvider
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldAutoEnglish = autoSelectEnglish
+            || (previousLabel != "Off" && !previousLabelIsKnown)
+        let matchedEnglish = provider.isEmpty
+            ? CaptionPicker.preferredEnglish(from: captions)
+            : CaptionPicker.matchedEnglish(from: captions, provider: provider)
+
         if shouldAutoEnglish {
-            let files = captions.filter(Self.isExternalSubtitleFile)
-            if let english = CaptionPicker.preferredEnglish(from: files)
-                ?? CaptionPicker.preferredEnglish(from: captions) {
-                let label = sidecarByLabel.first(where: { $0.value.url == english.url })?.key
-                    ?? CaptionPicker.label(for: english)
+            if let english = matchedEnglish,
+               let label = pickerLabel(for: english) {
                 selectSubtitle(label)
-            } else if let rematched = CaptionPicker.rematchLabel(previousLabel, in: captions, labels: sidecarByLabel) {
+            } else if previousLabel != "Off",
+                      let rematched = CaptionPicker.rematchLabel(
+                          previousLabel,
+                          in: captions,
+                          labels: sidecarByLabel,
+                          preferredProvider: provider
+                      ) {
                 selectSubtitle(rematched)
-            } else if selectedSubtitle == "Off", let first = labels.dropFirst().first {
+            } else if provider.isEmpty, selectedSubtitle == "Off", let first = labels.dropFirst().first {
+                // Offline/unknown provider: preserve legacy first-track fallback.
                 selectSubtitle(first)
             } else {
                 applyPendingSubtitleSelection()
             }
         } else if previousLabel != "Off",
-                  let rematched = CaptionPicker.rematchLabel(previousLabel, in: captions, labels: sidecarByLabel) {
+                  let rematched = CaptionPicker.rematchLabel(
+                      previousLabel,
+                      in: captions,
+                      labels: sidecarByLabel,
+                      preferredProvider: provider
+                  ) {
             selectSubtitle(rematched)
         } else {
             applyPendingSubtitleSelection()
         }
         refreshSubtitleEdges()
+    }
+
+    private func pickerLabel(for caption: CaptionTrack) -> String? {
+        sidecarByLabel.first(where: { $0.value.url == caption.url })?.key
+            ?? sidecarByLabel.first(where: {
+                $0.value.provider == caption.provider
+                    && $0.value.language.caseInsensitiveCompare(caption.language) == .orderedSame
+                    && $0.value.languageName == caption.languageName
+            })?.key
+    }
+
+    /// Raw AVPlayer legible option names, minus any already represented by a
+    /// provider-tagged caption track (e.g. VixSrc `English · VX` vs AVPlayer `English`).
+    private func embeddedOptionLabels(in item: AVPlayerItem?) -> [String] {
+        guard let item,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
+        else { return [] }
+        return group.options.compactMap { option in
+            let name = option.displayName
+            if sidecarByLabel[name] != nil { return nil }
+            if sidecarCaptions.contains(where: { caption in
+                guard !Self.isExternalSubtitleFile(caption) else { return false }
+                if caption.languageName.caseInsensitiveCompare(name) == .orderedSame { return true }
+                let locale = option.locale?.identifier.lowercased() ?? ""
+                let lang = caption.language.lowercased()
+                return !lang.isEmpty && (locale.hasPrefix(lang) || name.lowercased().hasPrefix(lang))
+            }) { return nil }
+            return name
+        }
     }
 
     /// Lead-in before first dialogue for Skip Intro (3–5s range).
@@ -549,7 +623,9 @@ final class NetflixPlayerModel: ObservableObject {
             else { return nil }
             return caption
         }()
+        let provider = activeProvider.trimmingCharacters(in: .whitespacesAndNewlines)
         let caption = selected
+            ?? CaptionPicker.preferredEnglish(from: files, preferredProvider: provider)
             ?? CaptionPicker.preferredEnglish(from: files)
             ?? files.first
         guard let caption else {
@@ -666,6 +742,7 @@ final class NetflixPlayerModel: ObservableObject {
         selectedSubtitle = label
         sidecarCues = []
         activeCueText = ""
+        captionMode = .off
         if label == "Off" {
             clearEmbeddedSubtitles()
             refreshSubtitleEdges()
@@ -720,9 +797,9 @@ final class NetflixPlayerModel: ObservableObject {
 
     /// Apply current `selectedSubtitle` to either a downloadable sidecar or an embedded HLS track.
     private func applyPendingSubtitleSelection() {
-        preserveSubtitleLanguageAcrossSourceChange()
         let label = selectedSubtitle
         guard label != "Off" else {
+            captionMode = .off
             clearEmbeddedSubtitles()
             sidecarCues = []
             activeCueText = ""
@@ -730,6 +807,9 @@ final class NetflixPlayerModel: ObservableObject {
         }
 
         if let caption = sidecarByLabel[label], Self.isExternalSubtitleFile(caption) {
+            captionMode = .sidecar
+            sidecarCues = []
+            activeCueText = ""
             clearEmbeddedSubtitles()
             Task { await loadSidecar(caption) }
             return
@@ -737,24 +817,21 @@ final class NetflixPlayerModel: ObservableObject {
 
         // HLS / VixSrc: pick matching embedded legible track (don't fetch m3u8 as text).
         if selectEmbeddedSubtitle(matching: label, languageHint: sidecarByLabel[label]?.language) {
+            captionMode = .embedded
             sidecarCues = []
             activeCueText = ""
             return
         }
 
         // Embedded tracks not ready yet — keep selection pending for readyToPlay.
-        // If this is a CJ/MB sidecar-only catalog and label still doesn't match, try English.
-        if !sidecarByLabel.isEmpty,
-           sidecarByLabel.values.contains(where: Self.isExternalSubtitleFile),
-           CaptionPicker.isEnglishLabel(label) || label.lowercased().contains("english") {
-            if let english = CaptionPicker.preferredEnglish(from: Array(sidecarByLabel.values).filter(Self.isExternalSubtitleFile))
-                ?? CaptionPicker.preferredEnglish(from: Array(sidecarByLabel.values)),
-               let engLabel = sidecarByLabel.first(where: { $0.value.url == english.url })?.key,
-               engLabel != label {
-                selectedSubtitle = engLabel
-                clearEmbeddedSubtitles()
-                Task { await loadSidecar(english) }
-            }
+        // Only legacy/offline sessions (no active provider) fall back to any English sidecar.
+        let provider = activeProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isEmpty, !sidecarByLabel.isEmpty, CaptionPicker.isEnglishLabel(label),
+           let english = CaptionPicker.preferredEnglish(from: sidecarCaptions.filter(Self.isExternalSubtitleFile))
+                ?? CaptionPicker.preferredEnglish(from: sidecarCaptions),
+           let engLabel = pickerLabel(for: english), engLabel != label,
+           Self.isExternalSubtitleFile(english) {
+            selectSubtitle(engLabel)
         }
     }
 
@@ -762,20 +839,44 @@ final class NetflixPlayerModel: ObservableObject {
     private func preserveSubtitleLanguageAcrossSourceChange() {
         let label = selectedSubtitle
         guard label != "Off" else { return }
+        let provider = activeProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isEnglish = CaptionPicker.isEnglishLabel(label)
+        let matchedProviderEnglish = provider.isEmpty
+            ? nil
+            : CaptionPicker.matchedEnglish(from: sidecarCaptions, provider: provider)
+
+        // Selected captions from a different provider must switch to the new
+        // provider's matching track instead of silently keeping mistimed cues.
+        if !provider.isEmpty,
+           let current = sidecarByLabel[label],
+           !current.provider.isEmpty,
+           current.provider.caseInsensitiveCompare(provider) != .orderedSame {
+            if isEnglish, let matched = matchedProviderEnglish, let matchedLabel = pickerLabel(for: matched) {
+                selectedSubtitle = matchedLabel
+            }
+            return
+        }
+
         if sidecarByLabel[label] != nil { return }
         if let rematched = CaptionPicker.rematchLabel(
             label,
-            in: Array(sidecarByLabel.values),
-            labels: sidecarByLabel
+            in: sidecarCaptions,
+            labels: sidecarByLabel,
+            preferredProvider: provider
         ) {
             selectedSubtitle = rematched
             return
         }
-        // Unmatched English-like labels (VX "English") → best CJ/MB English sidecar.
-        guard CaptionPicker.isEnglishLabel(label) else { return }
-        if let english = CaptionPicker.preferredEnglish(from: Array(sidecarByLabel.values).filter(Self.isExternalSubtitleFile))
-            ?? CaptionPicker.preferredEnglish(from: Array(sidecarByLabel.values)),
-           let engLabel = sidecarByLabel.first(where: { $0.value.url == english.url })?.key {
+        // Raw embedded labels (e.g. VixSrc `English`) map to the tagged active-provider track.
+        guard isEnglish else { return }
+        if let matched = matchedProviderEnglish, let matchedLabel = pickerLabel(for: matched) {
+            selectedSubtitle = matchedLabel
+            return
+        }
+        if provider.isEmpty,
+           let english = CaptionPicker.preferredEnglish(from: sidecarCaptions.filter(Self.isExternalSubtitleFile))
+                ?? CaptionPicker.preferredEnglish(from: sidecarCaptions),
+           let engLabel = pickerLabel(for: english) {
             selectedSubtitle = engLabel
         }
     }
@@ -881,7 +982,9 @@ final class NetflixPlayerModel: ObservableObject {
 
     /// Timed text pushed from an embedded HLS/VixSrc track.
     func receiveEmbeddedCue(_ text: String) {
-        guard selectedSubtitle != "Off", sidecarCues.isEmpty else { return }
+        // Only embedded mode may drive the overlay; sidecar mode is driven by
+        // updateSidecarCue and must never be overwritten by legible output.
+        guard selectedSubtitle != "Off", captionMode == .embedded else { return }
         if activeCueText != text {
             activeCueText = text
         }
@@ -1045,12 +1148,13 @@ final class NetflixPlayerModel: ObservableObject {
             audioOptions = ["Default"]
             return
         }
-        var subs = ["Off"] + sidecarByLabel.keys.sorted()
-        if let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
-            for option in group.options {
-                let name = option.displayName
-                if !subs.contains(name) { subs.append(name) }
-            }
+        let labels = orderedSidecarLabels.isEmpty ? sidecarByLabel.keys.sorted() : orderedSidecarLabels
+        var subs = ["Off"]
+        for label in labels where !subs.contains(label) {
+            subs.append(label)
+        }
+        for name in embeddedOptionLabels(in: item) where !subs.contains(name) {
+            subs.append(name)
         }
         subtitleOptions = subs
 
@@ -1102,18 +1206,33 @@ final class NetflixPlayerModel: ObservableObject {
         guard let text, !text.isEmpty else {
             // Sidecar download failed — fall back to embedded English if present.
             await MainActor.run {
-                _ = selectEmbeddedSubtitle(matching: selectedSubtitle, languageHint: caption.language)
+                if selectEmbeddedSubtitle(matching: selectedSubtitle, languageHint: caption.language) {
+                    captionMode = .embedded
+                    sidecarCues = []
+                    activeCueText = ""
+                } else {
+                    captionMode = .off
+                }
             }
             return
         }
         let cues = SubtitleParser.parse(text)
         await MainActor.run {
-            guard selectedSubtitle != "Off" else { return }
+            guard selectedSubtitle != "Off",
+                  sidecarByLabel[selectedSubtitle]?.url == caption.url
+            else { return }
             if cues.isEmpty {
-                _ = selectEmbeddedSubtitle(matching: selectedSubtitle, languageHint: caption.language)
+                if selectEmbeddedSubtitle(matching: selectedSubtitle, languageHint: caption.language) {
+                    captionMode = .embedded
+                    sidecarCues = []
+                    activeCueText = ""
+                } else {
+                    captionMode = .off
+                }
                 return
             }
             clearEmbeddedSubtitles()
+            captionMode = .sidecar
             sidecarCues = cues
             if let edges = SubtitleParser.edges(from: cues) {
                 subtitleEdges = edges
@@ -1144,10 +1263,9 @@ final class NetflixPlayerModel: ObservableObject {
     }
 
     private func updateSidecarCue(at seconds: Double) {
-        guard !sidecarCues.isEmpty, selectedSubtitle != "Off" else {
-            if !activeCueText.isEmpty { activeCueText = "" }
-            return
-        }
+        // Never drive the overlay while an embedded HLS track is active: an empty
+        // sidecarCues array previously wiped embedded VixSrc cues every 0.25s.
+        guard captionMode == .sidecar, selectedSubtitle != "Off", !sidecarCues.isEmpty else { return }
         let cue = sidecarCues.first { seconds >= $0.start && seconds <= $0.end }
         let next = cue?.text ?? ""
         if activeCueText != next { activeCueText = next }
@@ -1590,6 +1708,15 @@ struct NetflixPlayerView: View {
                             }
                         case .subtitles:
                             subtitleSizeControls
+                            if model.selectedSubtitleCrossProvider {
+                                Text("\(model.selectedSubtitle) comes from a different provider — timing may not match this video.")
+                                    .font(.caption)
+                                    .foregroundStyle(MovieMaxTheme.grayText)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 14)
+                                    .padding(.bottom, 8)
+                            }
                             ForEach(model.subtitleOptions, id: \.self) { option in
                                 pickerRow(option, selected: option == model.selectedSubtitle) {
                                     picker = nil

@@ -44,6 +44,9 @@ struct WatchRepository {
         if let vix = await fetchVixSrc(tmdbId: resolvedTmdb, tv: isTV, season: season, episode: episode) {
             return vix
         }
+        if let vidnest = await fetchVidNest(tmdbId: resolvedTmdb, tv: isTV, season: season, episode: episode) {
+            return vidnest
+        }
         // Direct MovieBox / Lookr fallback.
         return await MovieBoxClient.shared.fetchMediaFiles(
             subjectId: subjectId,
@@ -71,6 +74,10 @@ struct WatchRepository {
         }
         if !existing.hasProvider(VideoSource.vixsrc), let resolvedTmdb,
            let extra = await fetchVixSrc(tmdbId: resolvedTmdb, tv: tv, season: season, episode: episode) {
+            merged = merge(merged, extra) ?? merged
+        }
+        if !existing.hasProvider(VideoSource.vidnest), let resolvedTmdb,
+           let extra = await fetchVidNest(tmdbId: resolvedTmdb, tv: tv, season: season, episode: episode) {
             merged = merge(merged, extra) ?? merged
         }
         if !existing.hasProvider(VideoSource.moviebox),
@@ -104,6 +111,23 @@ struct WatchRepository {
             format: "vixsrc-hls"
         )
         return MediaFiles(sources: sources, captions: playlist.captions, audioTracks: playlist.audioTracks, title: nil, poster: nil)
+    }
+
+    private func fetchVidNest(tmdbId: Int, tv: Bool, season: Int, episode: Int) async -> MediaFiles? {
+        guard let playlist = await VidNestClient.fetchPlaylist(tmdbId: tmdbId, tv: tv, season: season, episode: episode) else {
+            return nil
+        }
+        let headers = VidNestClient.playbackHeaders()
+        let masterBody = await fetchPlaylistBody(playlist.playlistURL, headers: headers)
+        let sources = hlsQualitySources(
+            masterURL: playlist.playlistURL,
+            masterBody: masterBody,
+            variants: playlist.variants.map { ($0.url, $0.resolution, $0.bandwidth) },
+            headers: headers,
+            provider: VideoSource.vidnest,
+            format: "vidnest-hls"
+        )
+        return MediaFiles(sources: sources, captions: playlist.captions, audioTracks: [], title: nil, poster: nil)
     }
 
     private func fetchShegu(tmdbId: Int, tv: Bool, season: Int, episode: Int) async -> MediaFiles? {

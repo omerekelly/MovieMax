@@ -187,7 +187,8 @@ struct WatchView: View {
         switch provider {
         case VideoSource.shegu: return 0
         case VideoSource.vixsrc: return 1
-        case VideoSource.moviebox: return 2
+        case VideoSource.vidnest: return 2
+        case VideoSource.moviebox: return 3
         default: return 9
         }
     }
@@ -203,6 +204,7 @@ struct WatchView: View {
         switch source.provider {
         case VideoSource.shegu: value += 1_000
         case VideoSource.vixsrc: value += 900
+        case VideoSource.vidnest: value += 800
         case VideoSource.moviebox: value += 200
         default: value += 100
         }
@@ -311,7 +313,11 @@ struct WatchView: View {
                 play(pick)
                 ready = true
                 loading = false
-                playerModel.configureCaptions(loaded?.captions ?? [], autoSelectEnglish: true)
+                playerModel.configureCaptions(
+                    loaded?.captions ?? [],
+                    autoSelectEnglish: true,
+                    activeProvider: pick.provider
+                )
                 await resumeIfNeeded()
                 await maybeSyncProgress(force: true)
             } else {
@@ -339,7 +345,11 @@ struct WatchView: View {
                     )
                     guard !Task.isCancelled else { return }
                     files = extras
-                    playerModel.configureCaptions(extras.captions, autoSelectEnglish: true)
+                    playerModel.configureCaptions(
+                        extras.captions,
+                        autoSelectEnglish: playerModel.selectedSubtitle == "Off",
+                        activeProvider: selected?.provider
+                    )
                 }
             }
         } catch APIError.http(let code, _) where code >= 500 {
@@ -412,7 +422,8 @@ struct WatchView: View {
             with: item,
             resumeAt: resumeAt,
             startImmediately: isHLS,
-            passthroughComposition: isMovieBoxProgressive
+            passthroughComposition: isMovieBoxProgressive,
+            activeProvider: source.provider
         )
     }
 

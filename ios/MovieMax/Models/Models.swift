@@ -150,6 +150,20 @@ struct VideoSource: Identifiable, Hashable {
     static let vixsrc = "vixsrc"
     static let shegu = "shegu"
     static let moviebox = "moviebox"
+    static let vidnest = "vidnest"
+
+    /// Short provider badge shown in source and subtitle pickers.
+    static func providerTag(_ provider: String) -> String? {
+        switch provider.lowercased() {
+        case vixsrc: return "VX"
+        case shegu: return "CJ"
+        case moviebox: return "MB"
+        case vidnest: return "VN"
+        default:
+            let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed.uppercased()
+        }
+    }
 
     var qualityLabel: String {
         let res = qualityDisplayName
@@ -157,6 +171,7 @@ struct VideoSource: Identifiable, Hashable {
         case Self.vixsrc: return "\(res) · VX"
         case Self.shegu: return "\(res) · CJ"
         case Self.moviebox: return "\(res) · MB"
+        case Self.vidnest: return "\(res) · VN"
         default: return res
         }
     }

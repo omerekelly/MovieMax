@@ -197,25 +197,33 @@ object HomeContentManager {
 
             suspend fun shegu() = fetchSheguMovie(movie, request)
             suspend fun vixSrc() = fetchVixSrcMovie(movie, request)
+            suspend fun vidNest() = fetchVidNestMovie(movie, request)
             suspend fun movieBox() = fetchMovieBoxMovie(context, movie, request)
 
             val loaded = when (preferred) {
                 MovieVideoSource.PROVIDER_SHEGU -> {
-                    shegu() ?: vixSrc() ?: movieBox()
+                    shegu() ?: vixSrc() ?: vidNest() ?: movieBox()
                 }
                 MovieVideoSource.PROVIDER_MOVIEBOX -> {
                     movieBox() ?: supervisorScope {
                         val sheguDeferred = async { runCatching { shegu() }.getOrNull() }
                         val vixDeferred = async { runCatching { vixSrc() }.getOrNull() }
-                        mergePlaybackMovies(vixDeferred.await(), sheguDeferred.await())
+                        val vidNestDeferred = async { runCatching { vidNest() }.getOrNull() }
+                        mergePlaybackMovies(
+                            vidNestDeferred.await(),
+                            mergePlaybackMovies(vixDeferred.await(), sheguDeferred.await()),
+                        )
                     }
                 }
                 MovieVideoSource.PROVIDER_VIXSRC -> {
-                    vixSrc() ?: movieBox() ?: shegu()
+                    vixSrc() ?: vidNest() ?: movieBox() ?: shegu()
+                }
+                MovieVideoSource.PROVIDER_VIDNEST -> {
+                    vidNest() ?: vixSrc() ?: movieBox() ?: shegu()
                 }
                 else -> {
-                    // VX first (fast), then MovieBox, then CJ last.
-                    vixSrc() ?: movieBox() ?: shegu()
+                    // VX first (fast), then VidNest, MovieBox, CJ last.
+                    vixSrc() ?: vidNest() ?: movieBox() ?: shegu()
                 }
             }
             loaded?.withSelectedSource(preferred)
@@ -239,8 +247,9 @@ object HomeContentManager {
             val request = playbackRequest(movie) ?: return@withContext AlternatePlaybackSources()
             val hasShegu = movie.hasProvider(MovieVideoSource.PROVIDER_SHEGU)
             val hasVixSrc = movie.hasProvider(MovieVideoSource.PROVIDER_VIXSRC)
+            val hasVidNest = movie.hasProvider(MovieVideoSource.PROVIDER_VIDNEST)
             val hasMovieBox = movie.hasProvider(MovieVideoSource.PROVIDER_MOVIEBOX)
-            if (hasShegu && hasVixSrc && hasMovieBox && movie.captions.isNotEmpty()) {
+            if (hasShegu && hasVixSrc && hasVidNest && hasMovieBox && movie.captions.isNotEmpty()) {
                 return@withContext AlternatePlaybackSources()
             }
 
@@ -303,6 +312,9 @@ object HomeContentManager {
                     if (!hasVixSrc) {
                         add(async { ingest(runCatching { fetchVixSrcMovie(movie, request) }.getOrNull()) })
                     }
+                    if (!hasVidNest) {
+                        add(async { ingest(runCatching { fetchVidNestMovie(movie, request) }.getOrNull()) })
+                    }
                     if (!hasMovieBox) {
                         add(
                             async {
@@ -356,6 +368,7 @@ object HomeContentManager {
     private fun scorePlaybackSource(source: MovieVideoSource): Int {
         var value = when (source.provider.lowercase()) {
             MovieVideoSource.PROVIDER_VIXSRC -> 1_000
+            MovieVideoSource.PROVIDER_VIDNEST -> 950
             MovieVideoSource.PROVIDER_MOVIEBOX -> 900
             MovieVideoSource.PROVIDER_SHEGU -> 200
             else -> 100
@@ -539,6 +552,78 @@ object HomeContentManager {
                 language = track.language,
                 languageName = track.languageName,
                 provider = MovieVideoSource.PROVIDER_SHEGU,
+            )
+        }
+        return movie.copy(
+            videoUrl = masterUrl,
+            streamHeaders = HashMap(headers),
+            videoSources = ArrayList(sources),
+            captions = ArrayList(captions),
+            audioTracks = arrayListOf(),
+            currentSeason = season,
+            currentEpisode = episode,
+            currentSeasonEpisodeCount = if (isMovie) null else movie.currentSeasonEpisodeCount
+                ?: movie.seasons.firstOrNull { it.season == season }?.episodeCount
+                ?: movie.firstSeasonEpisodeCount,
+        )
+    }
+
+    private fun fetchVidNestMovie(movie: Movie, request: PlaybackRequest): Movie? {
+        val tmdbId = request.tmdbId ?: return null
+        val playlist = VidNestClient.fetchPlaylist(
+            tmdbId = tmdbId,
+            tv = !request.isMovie,
+            season = request.season,
+            episode = request.episode,
+        ) ?: return null
+        return movieFromVidNest(
+            movie = movie,
+            playlist = playlist,
+            season = request.season,
+            episode = request.episode,
+            isMovie = request.isMovie,
+        )
+    }
+
+    private fun movieFromVidNest(
+        movie: Movie,
+        playlist: VidNestClient.Playlist,
+        season: Int,
+        episode: Int,
+        isMovie: Boolean,
+    ): Movie {
+        val headers = HashMap(VidNestClient.playbackHeaders())
+        val masterUrl = playlist.playlistUrl
+        val sources = buildList {
+            add(
+                MovieVideoSource(
+                    url = masterUrl,
+                    resolution = "auto",
+                    size = 0L,
+                    isM3u8 = true,
+                    headers = HashMap(headers),
+                    provider = MovieVideoSource.PROVIDER_VIDNEST,
+                ),
+            )
+            playlist.variants.forEach { variant ->
+                add(
+                    MovieVideoSource(
+                        url = masterUrl,
+                        resolution = variant.resolution,
+                        size = variant.bandwidth,
+                        isM3u8 = true,
+                        headers = HashMap(headers),
+                        provider = MovieVideoSource.PROVIDER_VIDNEST,
+                    ),
+                )
+            }
+        }
+        val captions = playlist.captions.map { track ->
+            MovieCaption(
+                url = track.url,
+                language = track.language,
+                languageName = track.languageName,
+                provider = MovieVideoSource.PROVIDER_VIDNEST,
             )
         }
         return movie.copy(
